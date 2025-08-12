@@ -1,0 +1,427 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SentBe 법무팀 포털</title>
+  <meta name="description" content="법무팀 전용 — 신·구 사규 대조 및 히스토리 트래킹" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Ccircle cx='128' cy='128' r='120' fill='%23000000'/%3E%3Ctext x='50%' y='54%' dominant-baseline='middle' text-anchor='middle' font-size='120' fill='white' font-family='Arial, sans-serif'%3EL%3C/text%3E%3C/svg%3E">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    html,body{background:#f8fafc}
+    .diff-scroll{max-height:360px;overflow:auto}
+    .nowrap{white-space:nowrap}
+    .muted{color:#64748b}
+    .mono{font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;}
+    .bad{outline:2px solid #ef4444}
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo } = React;
+
+    const PASSCODE = "sentbe-legal-2025"; // 필요시 변경
+    const SKEY = "sb_legal_portal_unlocked";
+
+    function LegalTeamPortal() {
+      const [unlocked, setUnlocked] = useState(false);
+      const [input, setInput] = useState("");
+      useEffect(() => {
+        const params = new URLSearchParams(window.location.search);
+        if (params.has('lock')) {
+          sessionStorage.removeItem(SKEY);
+          setUnlocked(false);
+          return;
+        }
+        if (sessionStorage.getItem(SKEY) === "1") setUnlocked(true);
+      }, []);
+      function tryUnlock(){
+        if (input.trim() === PASSCODE){ setUnlocked(true); sessionStorage.setItem(SKEY,"1"); }
+        else alert("비밀번호가 올바르지 않습니다.");
+      }
+      return (<div className="min-h-screen bg-slate-50 text-slate-900">
+        {!unlocked ? <Gate input={input} setInput={setInput} tryUnlock={tryUnlock}/> : <App/>}
+      </div>);
+    }
+
+    function Gate({ input, setInput, tryUnlock }){
+      return (<div className="min-h-screen flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-2xl bg-white shadow-lg p-8">
+          <h1 className="text-2xl font-semibold mb-2">SentBe 법무팀 포털</h1>
+          <p className="text-sm text-slate-600 mb-6">팀 전용 페이지입니다. 비밀번호를 입력하세요.</p>
+          <input type="password" className="w-full border rounded-xl p-3 mb-4 focus:outline-none focus:ring" placeholder="비밀번호"
+                 value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==='Enter'&&tryUnlock()} />
+          <button onClick={tryUnlock} className="w-full rounded-xl bg-slate-900 text-white py-3 hover:opacity-90">입장</button>
+        </div>
+      </div>);
+    }
+
+    // --------- Diff helpers ---------
+    function diffLines(oldStr, newStr){
+      const oldLines = oldStr.split(/\\r?\\n/);
+      const newLines = newStr.split(/\\r?\\n/);
+      const dp = Array.from({length:oldLines.length+1},()=>Array(newLines.length+1).fill(0));
+      for(let i=oldLines.length-1;i>=0;i--){
+        for(let j=newLines.length-1;j>=0;j--){
+          dp[i][j] = (oldLines[i]===newLines[j]) ? 1+dp[i+1][j+1] : Math.max(dp[i+1][j], dp[i][j+1]);
+        }
+      }
+      const out=[]; let i=0,j=0;
+      while(i<oldLines.length && j<newLines.length){
+        if(oldLines[i]===newLines[j]){ out.push({type:"same", text:oldLines[i]}); i++; j++; }
+        else if (dp[i+1][j] >= dp[i][j+1]) { out.push({type:"old", text:oldLines[i++]}); }
+        else { out.push({type:"new", text:newLines[j++]}); }
+      }
+      while(i<oldLines.length) out.push({type:"old", text:oldLines[i++]});
+      while(j<newLines.length) out.push({type:"new", text:newLines[j++]});
+      return out;
+    }
+
+    function groupLineDiff(lineDiff){
+      const groups=[]; let olds=[], news=[];
+      function flushPairing(){
+        const n=Math.max(olds.length, news.length);
+        for(let idx=0; idx<n; idx++){
+          const o=olds[idx], nn=news[idx];
+          if(o&&nn) groups.push({kind:'pair', oldLine:o.text, newLine:nn.text});
+          else if(o) groups.push({kind:'old', line:o.text});
+          else if(nn) groups.push({kind:'new', line:nn.text});
+        }
+        olds=[]; news=[];
+      }
+      for(const d of lineDiff){
+        if(d.type==='same'){ flushPairing(); groups.push({kind:'same', line:d.text}); continue; }
+        if(d.type==='old'){ olds.push(d); continue; }
+        if(d.type==='new'){ news.push(d); continue; }
+      }
+      flushPairing();
+      return groups;
+    }
+
+    function inlineCharDiff(a,b){
+      const A=[...a], B=[...b]; const n=A.length, m=B.length;
+      const dp=Array.from({length:n+1},()=>Array(m+1).fill(0));
+      for(let i=n-1;i>=0;i--){ for(let j=m-1;j>=0;j--){ dp[i][j]=(A[i]===B[j])?1+dp[i+1][j+1]:Math.max(dp[i+1][j],dp[i][j+1]); } }
+      let i=0,j=0; const oldSegs=[], newSegs=[]; let co={t:'same',s:''}, cn={t:'same',s:''};
+      const flush=()=>{ if(co.s!=='') oldSegs.push(co); if(cn.s!=='') newSegs.push(cn); co={t:'same',s:''}; cn={t:'same',s:''}; };
+      while(i<n && j<m){
+        if(A[i]===B[j]){ if(co.t!=='same'||cn.t!=='same') flush(); co.s+=A[i]; cn.s+=B[j]; i++; j++; }
+        else if(dp[i+1][j] >= dp[i][j+1]){ if(co.t!=='del'){ if(co.s!=='') oldSegs.push(co); co={t:'del',s:''}; } co.s+=A[i]; i++; }
+        else { if(cn.t!=='add'){ if(cn.s!=='') newSegs.push(cn); cn={t:'add',s:''}; } cn.s+=B[j]; j++; }
+      }
+      while(i<n){ if(co.t!=='del'){ if(co.s!=='') oldSegs.push(co); co={t:'del',s:''}; } co.s+=A[i++]; }
+      while(j<m){ if(cn.t!=='add'){ if(cn.s!=='') newSegs.push(cn); cn={t:'add',s:''}; } cn.s+=B[j++]; }
+      flush(); return { oldSegs, newSegs };
+    }
+
+    const KEY="sb_legal_policies_v1";
+    const loadPolicies=()=>{ try{ return JSON.parse(localStorage.getItem(KEY))||[]; }catch{return [];} };
+    const savePolicies=(items)=>localStorage.setItem(KEY, JSON.stringify(items));
+
+    function App(){
+      const [items, setItems] = useState(loadPolicies());
+      const [openViewIds, setOpenViewIds] = useState(new Set());
+      const [openEditIds, setOpenEditIds] = useState(new Set());
+
+      // filters / paging
+      const [q,setQ]=useState(""); const [dept,setDept]=useState(""); const [authorF,setAuthorF]=useState("");
+      const [titleF,setTitleF]=useState("");
+      const [createdOn,setCreatedOn]=useState(""); // text YYYY-MM-DD for createdAt
+      const [sortKey,setSortKey]=useState("effectiveDate"); const [sortDir,setSortDir]=useState("desc");
+      const [page,setPage]=useState(1); const [pageSize,setPageSize]=useState(20);
+
+      useEffect(()=>{
+        if(items.length===0 && !localStorage.getItem("sb_legal_portal_seeded")){
+          const sample = {
+            id: crypto.randomUUID(), title: "정보보호 지침", department:"정보보호팀", author:"김민정",
+            effectiveDate:"2025-08-15", version:"2.1",
+            oldText:"제1조 목적\\n이 지침은 회사의 정보자산 보호를 목적으로 한다.\\n제2조 비밀번호 정책\\n비밀번호는 6자리 이상으로 한다.",
+            newText:"제1조 목적\\n이 지침은 회사의 정보자산 보호 및 고객정보 유출 방지를 목적으로 한다.\\n제2조 비밀번호 정책\\n비밀번호는 10자리 이상으로 하고, 대/소문자, 숫자 포함을 권장한다.",
+            fileNames:["정보보호_지침_v2.1.pdf"], tempFiles:[{name:"정보보호_지침_v2.1.pdf", url:"#"}], createdAt:new Date().toISOString()
+          };
+          const seeded=[sample]; savePolicies(seeded); localStorage.setItem("sb_legal_portal_seeded","1");
+          setItems(seeded);
+        }
+      },[]);
+
+      useEffect(()=>savePolicies(items),[items]);
+
+      const uniqueDepts = useMemo(()=>Array.from(new Set(items.map(i=>i.department))).sort(),[items]);
+      const uniqueAuthors = useMemo(()=>Array.from(new Set(items.map(i=>i.author))).sort(),[items]);
+      const uniqueTitles = useMemo(()=>Array.from(new Set(items.map(i=>i.title))).sort((a,b)=> (a||'').localeCompare(b||'', 'ko', {sensitivity:'base', numeric:true})),[items]);
+
+      function cmp(a, b){
+        if (sortKey === 'title') {
+          return (a.title||'').localeCompare(b.title||'', 'ko', { sensitivity: 'base', numeric: true });
+        }
+        const av=a[sortKey]||"", bv=b[sortKey]||"";
+        if (av>bv) return 1; if (av<bv) return -1; return 0;
+      }
+
+      const filtered = useMemo(()=>{
+        const ql=q.trim().toLowerCase();
+        const dateRegex=/^\\d{4}-\\d{2}-\\d{2}$/;
+        return items.filter(it=>{
+          if(ql){ const hay=[it.title,it.department,it.author,it.version].join("\\n").toLowerCase(); if(!hay.includes(ql)) return false; }
+          if(titleF && it.title !== titleF) return false;
+          if(dept && it.department!==dept) return false;
+          if(authorF && it.author!==authorF) return false;
+          if(createdOn && dateRegex.test(createdOn)){
+            if(!(it.createdAt||'').startsWith(createdOn)) return false;
+          }
+          return true;
+        }).sort((a,b)=> sortDir==='asc' ? cmp(a,b) : -cmp(a,b));
+      },[items,q,titleF,dept,authorF,createdOn,sortKey,sortDir]);
+
+      const pageCount=Math.max(1, Math.ceil(filtered.length/pageSize));
+      const currentPage=Math.min(page,pageCount);
+      const paged=useMemo(()=>filtered.slice((currentPage-1)*pageSize, currentPage*pageSize),[filtered,currentPage,pageSize]);
+
+      function addPolicy(p){ setItems(prev=>[p,...prev]); setPage(1); }
+      function removePolicy(id){
+        if(!confirm("삭제하시겠습니까?")) return;
+        setItems(prev=>prev.filter(x=>x.id!==id));
+        setOpenViewIds(prev=>{ const s=new Set(prev); s.delete(id); return s; });
+        setOpenEditIds(prev=>{ const s=new Set(prev); s.delete(id); return s; });
+      }
+      function updatePolicy(id, patch){
+        setItems(prev => prev.map(it => it.id===id ? {...it, ...patch} : it));
+      }
+
+      function toggleView(id){
+        setOpenViewIds(prev=>{ const s = new Set(prev); if(s.has(id)) s.delete(id); else s.add(id); return s; });
+      }
+      function toggleEdit(id){
+        setOpenEditIds(prev=>{ const s = new Set(prev); if(s.has(id)) s.delete(id); else s.add(id); return s; });
+      }
+
+      function toggleSort(key){ if(sortKey===key) setSortDir(d=>d==='asc'?'desc':'asc'); else { setSortKey(key); setSortDir('desc'); } }
+      function clearFilters(){ setQ(""); setTitleF(""); setDept(""); setAuthorF(""); setCreatedOn(""); setPage(1); }
+
+      useEffect(()=>{
+        function onKey(e){ if(e.key==='/' && !e.target.closest('input,textarea')){ e.preventDefault(); const el=document.getElementById('searchBox'); el&&el.focus(); } }
+        window.addEventListener('keydown',onKey); return ()=>window.removeEventListener('keydown',onKey);
+      },[]);
+
+      return (<div className="max-w-6xl mx-auto p-6">
+        <Header/>
+        <Toolbar q={q} setQ={setQ}
+                 titleF={titleF} setTitleF={setTitleF} uniqueTitles={uniqueTitles}
+                 dept={dept} setDept={setDept} uniqueDepts={uniqueDepts}
+                 authorF={authorF} setAuthorF={setAuthorF} uniqueAuthors={uniqueAuthors}
+                 createdOn={createdOn} setCreatedOn={setCreatedOn}
+                 sortKey={sortKey} sortDir={sortDir} toggleSort={toggleSort}
+                 pageSize={pageSize} setPageSize={setPageSize} clearFilters={clearFilters} />
+        <CreateCard onCreate={addPolicy}/>
+        <section className="mt-4">
+          {paged.map(item=>(
+            <div key={item.id} className="rounded-2xl bg-white shadow p-4 mb-3">
+              <div className="flex justify-between items-center">
+                <div>
+                  <div className="text-lg font-medium">{item.title} <span className="text-slate-500">(v{item.version})</span></div>
+                  <div className="text-sm text-slate-600 nowrap">주관부서: {item.department} | 작성자: {item.author} | 시행일: {item.effectiveDate}</div>
+                </div>
+                <div className="flex gap-2">
+                  <button className="px-3 py-2 rounded-xl border" onClick={()=>toggleView(item.id)}>{openViewIds.has(item.id)?'닫기':'보기'}</button>
+                  <button className="px-3 py-2 rounded-xl border" onClick={()=>toggleEdit(item.id)}>{openEditIds.has(item.id)?'수정 닫기':'수정'}</button>
+                  <button onClick={()=>removePolicy(item.id)} className="px-3 py-2 rounded-xl border text-red-600">삭제</button>
+                </div>
+              </div>
+              {openViewIds.has(item.id) && <PolicyDetail item={item}/>}
+              {openEditIds.has(item.id) && <EditPanel item={item} onCancel={()=>toggleEdit(item.id)} onSave={(patch)=>{updatePolicy(item.id, patch);}}/>}
+            </div>
+          ))}
+          {filtered.length===0 && <div className="text-slate-500 text-sm">조건에 맞는 사규가 없습니다. 필터를 조정해보세요.</div>}
+          <Pager page={currentPage} setPage={setPage} pageCount={pageCount}/>
+        </section>
+      </div>);
+    }
+
+    function Header(){
+      function relock(){ sessionStorage.removeItem("sb_legal_portal_unlocked"); window.location.reload(); }
+      return (<header className="mb-6 flex items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl md:text-3xl font-bold">법무팀 사규 신·구 대조 시스템</h1>
+          <p className="text-slate-600 mt-1">사규 히스토리 트래킹 — 구: <span className="text-red-600 font-medium">빨강</span>, 신: <span className="text-blue-700 font-medium">파랑</span></p>
+        </div>
+        <button onClick={relock} className="h-9 px-3 rounded-xl border text-sm">잠금</button>
+      </header>);
+    }
+
+    function Toolbar({ q, setQ,
+                       titleF, setTitleF, uniqueTitles,
+                       dept, setDept, uniqueDepts,
+                       authorF, setAuthorF, uniqueAuthors,
+                       createdOn, setCreatedOn,
+                       sortKey, sortDir, toggleSort,
+                       pageSize, setPageSize, clearFilters }){
+      const isBad = createdOn && !/^\d{4}-\d{2}-\d{2}$/.test(createdOn);
+      return (<div className="sticky top-0 z-10 bg-slate-50/80 backdrop-blur border-y py-3 px-4 rounded-2xl">
+        <div className="flex flex-wrap gap-3 items-end">
+          <div className="flex-1 min-w-[300px]">
+            <input id="searchBox" value={q} onChange={e=>setQ(e.target.value)} placeholder="검색: 제목/부서/작성자/버전 ( / 키 )" className="w-full border rounded-xl p-2"/>
+          </div>
+          <select className="border rounded-xl p-2" value={titleF} onChange={e=>setTitleF(e.target.value)}>
+            <option value="">사규명 전체</option>
+            {uniqueTitles.map(t=><option key={t} value={t}>{t}</option>)}
+          </select>
+          <select className="border rounded-xl p-2" value={dept} onChange={e=>setDept(e.target.value)}>
+            <option value="">부서 전체</option>
+            {uniqueDepts.map(d=><option key={d} value={d}>{d}</option>)}
+          </select>
+          <select className="border rounded-xl p-2" value={authorF} onChange={e=>setAuthorF(e.target.value)}>
+            <option value="">작성자 전체</option>
+            {uniqueAuthors.map(o=><option key={o} value={o}>{o}</option>)}
+          </select>
+          <input type="text" className={"border rounded-xl p-2 "+(isBad?"bad":"")} value={createdOn} onChange={e=>setCreatedOn(e.target.value)} placeholder="생성일 (YYYY-MM-DD)"/>
+          <button className="px-3 py-2 rounded-xl border" onClick={()=>toggleSort('title')}>사규명 {sortKey==='title' ? (sortDir==='asc'?'▲':'▼') : ''}</button>
+          <button className="px-3 py-2 rounded-xl border" onClick={()=>toggleSort('effectiveDate')}>시행일 {sortKey==='effectiveDate' ? (sortDir==='asc'?'▲':'▼') : ''}</button>
+          <button className="px-3 py-2 rounded-xl border" onClick={()=>toggleSort('createdAt')}>생성일 {sortKey==='createdAt' ? (sortDir==='asc'?'▲':'▼') : ''}</button>
+          <select className="border rounded-xl p-2" value={pageSize} onChange={e=>setPageSize(parseInt(e.target.value)||20)}>
+            {[10,20,30,50].map(n=><option key={n} value={n}>페이지당 {n}</option>)}
+          </select>
+          <button className="px-3 py-2 rounded-xl border" onClick={clearFilters}>필터 초기화</button>
+        </div>
+      </div>);
+    }
+
+    function Pager({ page, setPage, pageCount }){
+      if(pageCount<=1) return null;
+      return (<div className="flex items-center justify-between mt-3">
+        <button className="px-3 py-2 rounded-xl border" onClick={()=>setPage(p=>Math.max(1,p-1))} disabled={page===1}>이전</button>
+        <div className="text-sm">{page} / {pageCount}</div>
+        <button className="px-3 py-2 rounded-xl border" onClick={()=>setPage(p=>Math.min(pageCount,p+1))} disabled={page===pageCount}>다음</button>
+      </div>);
+    }
+
+    function CreateCard({ onCreate }){
+      const [title,setTitle]=useState(""); const [department,setDepartment]=useState(""); const [author,setAuthor]=useState("");
+      const [effectiveDate,setEffectiveDate]=useState(""); const [version,setVersion]=useState("");
+      const [oldText,setOldText]=useState(""); const [newText,setNewText]=useState("");
+      const [files,setFiles]=useState([]);
+      function create(){
+        if(!title||!department||!author||!effectiveDate||!version){ alert("모든 필드를 입력하세요."); return; }
+        onCreate({ id:crypto.randomUUID(), title, department, author, effectiveDate, version, oldText, newText,
+                   fileNames:files.map(f=>f.name), tempFiles:files, createdAt:new Date().toISOString() });
+        setTitle(""); setDepartment(""); setAuthor(""); setEffectiveDate(""); setVersion(""); setOldText(""); setNewText(""); setFiles([]);
+      }
+      function onFileChange(e){
+        const list=Array.from(e.target.files||[]); setFiles(prev=>[...prev, ...list.map(f=>({name:f.name, url:URL.createObjectURL(f)}))]);
+      }
+      return (<section className="rounded-2xl bg-white shadow p-4 mb-4">
+        <div className="muted text-xs mb-2">새 사규 등록</div>
+        <input placeholder="사규명(제목)" value={title} onChange={e=>setTitle(e.target.value)} className="border p-2 mr-2"/>
+        <input placeholder="주관부서" value={department} onChange={e=>setDepartment(e.target.value)} className="border p-2 mr-2"/>
+        <input placeholder="작성자" value={author} onChange={e=>setAuthor(e.target.value)} className="border p-2 mr-2"/>
+        <input placeholder="시행일(YYYY-MM-DD)" value={effectiveDate} onChange={e=>setEffectiveDate(e.target.value)} className="border p-2 mr-2"/>
+        <input placeholder="버전" value={version} onChange={e=>setVersion(e.target.value)} className="border p-2 mr-2"/>
+        <textarea placeholder="구 사규" value={oldText} onChange={e=>setOldText(e.target.value)} className="border p-2 w-full my-2"/>
+        <textarea placeholder="신 사규" value={newText} onChange={e=>setNewText(e.target.value)} className="border p-2 w-full my-2"/>
+        <input type="file" multiple onChange={onFileChange}/>
+        <button onClick={create} className="bg-slate-900 text-white px-4 py-2 mt-2">저장</button>
+      </section>);
+    }
+
+    function EditPanel({ item, onCancel, onSave }){
+      const [title,setTitle]=useState(item.title||"");
+      const [department,setDepartment]=useState(item.department||"");
+      const [author,setAuthor]=useState(item.author||"");
+      const [effectiveDate,setEffectiveDate]=useState(item.effectiveDate||"");
+      const [version,setVersion]=useState(item.version||"");
+      const [oldText,setOldText]=useState(item.oldText||"");
+      const [newText,setNewText]=useState(item.newText||"");
+      const [files,setFiles]=useState(item.tempFiles||[]);
+      function onFileChange(e){
+        const list=Array.from(e.target.files||[]);
+        setFiles(prev=>[...prev, ...list.map(f=>({name:f.name, url:URL.createObjectURL(f)}))]);
+      }
+      function removeFile(name){
+        setFiles(prev=>prev.filter(f=>f.name!==name));
+      }
+      function save(){
+        if(!title||!department||!author||!effectiveDate||!version){ alert("모든 필드를 입력하세요."); return; }
+        onSave({ title, department, author, effectiveDate, version, oldText, newText, fileNames:files.map(f=>f.name), tempFiles:files });
+      }
+      return (<div className="mt-4 rounded-xl border bg-slate-50 p-4">
+        <div className="muted text-xs mb-2">사규 수정</div>
+        <div className="grid md:grid-cols-2 gap-2 mb-2">
+          <input placeholder="사규명(제목)" value={title} onChange={e=>setTitle(e.target.value)} className="border p-2"/>
+          <input placeholder="주관부서" value={department} onChange={e=>setDepartment(e.target.value)} className="border p-2"/>
+          <input placeholder="작성자" value={author} onChange={e=>setAuthor(e.target.value)} className="border p-2"/>
+          <input placeholder="시행일(YYYY-MM-DD)" value={effectiveDate} onChange={e=>setEffectiveDate(e.target.value)} className="border p-2"/>
+          <input placeholder="버전" value={version} onChange={e=>setVersion(e.target.value)} className="border p-2 md:col-span-2"/>
+        </div>
+        <div className="grid md:grid-cols-2 gap-2">
+          <textarea placeholder="구 사규" value={oldText} onChange={e=>setOldText(e.target.value)} className="border p-2 h-32 mono"/>
+          <textarea placeholder="신 사규" value={newText} onChange={e=>setNewText(e.target.value)} className="border p-2 h-32 mono"/>
+        </div>
+        <div className="mt-2">
+          <div className="muted text-xs mb-1">첨부파일</div>
+          <div className="flex flex-wrap gap-2 mb-2">
+            {files.map(f=>(
+              <span key={f.name} className="px-2 py-1 rounded-full bg-white border text-xs flex items-center gap-2">
+                {f.name}
+                <button className="text-red-600" onClick={()=>removeFile(f.name)}>×</button>
+              </span>
+            ))}
+          </div>
+          <input type="file" multiple onChange={onFileChange}/>
+        </div>
+        <div className="mt-3 flex gap-2">
+          <button onClick={save} className="bg-slate-900 text-white px-4 py-2 rounded-xl">저장</button>
+          <button onClick={onCancel} className="px-4 py-2 rounded-xl border">취소</button>
+        </div>
+      </div>);
+    }
+
+    function PolicyDetail({ item }){
+      const lineDiff = useMemo(()=>diffLines(item.oldText, item.newText), [item.oldText, item.newText]);
+      const groups = useMemo(()=>groupLineDiff(lineDiff), [lineDiff]);
+      const NBSP = '\\u00A0';
+      return (<div className="mt-4 border-t pt-4">
+        <div className="grid md:grid-cols-2 gap-4">
+          <div>
+            <h4>구 사규</h4>
+            <div className="space-y-1">
+              {groups.map((g,i)=>{
+                if(g.kind==='same') return <div key={i} className="text-slate-600 whitespace-pre-wrap">{g.line || NBSP}</div>;
+                if(g.kind==='pair'){ const {oldSegs}=inlineCharDiff(g.oldLine, g.newLine);
+                  return <div key={i} className="whitespace-pre-wrap">
+                    {oldSegs.map((seg,k)=> seg.t==='del' ? <span key={k} className="bg-red-50 text-red-700">{seg.s}</span> : <span key={k} className="text-slate-700">{seg.s}</span>)}
+                  </div>;
+                }
+                if(g.kind==='old') return <div key={i} className="whitespace-pre-wrap bg-red-50 text-red-700">{g.line || NBSP}</div>;
+                return <div key={i} className="whitespace-pre-wrap text-slate-400">{NBSP}</div>;
+              })}
+            </div>
+          </div>
+          <div>
+            <h4>신 사규</h4>
+            <div className="space-y-1">
+              {groups.map((g,i)=>{
+                if(g.kind==='same') return <div key={i} className="text-slate-600 whitespace-pre-wrap">{g.line || NBSP}</div>;
+                if(g.kind==='pair'){ const {newSegs}=inlineCharDiff(g.oldLine, g.newLine);
+                  return <div key={i} className="whitespace-pre-wrap">
+                    {newSegs.map((seg,k)=> seg.t==='add' ? <span key={k} className="bg-blue-50 text-blue-700">{seg.s}</span> : <span key={k} className="text-slate-700">{seg.s}</span>)}
+                  </div>;
+                }
+                if(g.kind==='new') return <div key={i} className="whitespace-pre-wrap bg-blue-50 text-blue-700">{g.line || NBSP}</div>;
+                return <div key={i} className="whitespace-pre-wrap text-slate-400">{NBSP}</div>;
+              })}
+            </div>
+          </div>
+        </div>
+      </div>);
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<LegalTeamPortal/>);
+  </script>
+</body>
+</html>
